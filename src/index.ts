@@ -30,6 +30,7 @@ import { type ExtensionAPI, type ExtensionContext, estimateTokens } from "@earen
 import {
     type CursorNativeLiveRun,
     disposeCursorNativeRun,
+    endsWithCursorReplayResult,
     getCursorAgentPath,
     getCursorNativeQueuedEventCount,
     getPendingCursorNativeReplayId,
@@ -547,6 +548,14 @@ function createStreamCursorCli(
                         await drainNativeRun(run);
                         return;
                     }
+                }
+                if (endsWithCursorReplayResult(context)) {
+                    // That Cursor run has finished: end here rather than resend the last prompt.
+                    setTiming();
+                    stream.push({ type: "start", partial: output });
+                    stream.push({ type: "done", reason: "stop", message: output });
+                    stream.end();
+                    return;
                 }
 
                 const agentPath = getCursorAgentPath();

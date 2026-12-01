@@ -111,12 +111,7 @@ function wrapNativeCursorTool<TParams extends TSchema, TDetails, TState>(
             // result must never run again here: bash calls can have side effects.
             if (isCursorReplayToolCallId(toolCallId)) {
                 return {
-                    content: [
-                        {
-                            type: "text",
-                            text: "Cursor ran this tool call itself; its result was not available yet, so it was not run again.",
-                        },
-                    ],
+                    content: [{ type: "text", text: REPLAY_NOT_RUN_TEXT }],
                     details: undefined as TDetails,
                     isError: true,
                     terminate: !isCursorReplayRunPending(toolCallId),
@@ -349,7 +344,23 @@ function registerAvailableNativeCursorTools(pi: ExtensionAPI, ctx: NativeRegistr
     }
 }
 
+const REPLAY_NOT_RUN_TEXT =
+    "Cursor ran this tool call itself; its result was not available yet, so it was not run again.";
+
 export function registerCursorNativeToolDisplay(pi: ExtensionAPI): void {
+    // pi calls this once per extension load, and each load starts with only the builtin tools.
+    // It reuses this module for the next session (new, resume, fork), so the names registered
+    // by an earlier load must not stop this one from registering its own wrappers. Otherwise pi
+    // keeps its plain builtin bash while replay calls still arrive, and runs them a second time.
+    registeredNativeToolNames.clear();
+
+    // Whatever tool pi would use (ours, another extension's, the builtin), a replay call Cursor
+    // already ran must not run again. Recorded results pass through to the wrapper, which returns them.
+    pi.on("tool_call", (event) => {
+        if (!isCursorReplayToolCallId(event.toolCallId) || nativeToolResults.has(event.toolCallId)) return;
+        return { block: true, reason: REPLAY_NOT_RUN_TEXT, terminate: !isCursorReplayRunPending(event.toolCallId) };
+    });
+
     pi.on("session_start", (_event, ctx) => {
         registerAvailableNativeCursorTools(pi, ctx);
     });

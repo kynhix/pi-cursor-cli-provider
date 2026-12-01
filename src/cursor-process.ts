@@ -197,6 +197,16 @@ export function getPendingCursorNativeReplayId(context: Context): string | undef
     return undefined;
 }
 
+/**
+ * True when the conversation ends in results of Cursor replay calls. Cursor finished that turn
+ * itself, so there is nothing to send: starting a new run here would resend the last user
+ * message, and Cursor would do the work again.
+ */
+export function endsWithCursorReplayResult(context: Context): boolean {
+    const last = context.messages[context.messages.length - 1];
+    return last?.role === "toolResult" && getCursorNativeReplayIdFromToolCallId(last.toolCallId) !== undefined;
+}
+
 /** True while the Cursor run that produced this replay tool call id is still being drained. */
 export function isCursorNativeReplayRunPending(toolCallId: string): boolean {
     const replayId = getCursorNativeReplayIdFromToolCallId(toolCallId);

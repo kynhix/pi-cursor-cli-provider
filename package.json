@@ -35,7 +35,8 @@
     "scripts": {
         "lint": "npx biome check",
         "format": "npx biome check --write",
-        "typecheck": "npx tsc --noEmit"
+        "typecheck": "npx tsc --noEmit",
+        "test": "node --disable-warning=ExperimentalWarning --import ./test/resolve-ts.mjs --test test/*.test.ts"
     },
     "devDependencies": {
         "@biomejs/biome": "^2.5.7",
