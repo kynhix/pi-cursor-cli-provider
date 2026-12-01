@@ -27,6 +27,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, estimateTokens } from "@earendil-works/pi-coding-agent";
+import { askQuestionsInPi, type CursorQuestionSet, formatAnswersMessage } from "./ask-question.js";
 import {
     type CursorNativeLiveRun,
     disposeCursorNativeRun,
@@ -647,7 +648,11 @@ export default async function (pi: ExtensionAPI) {
 
     const pendingTurnStats: CursorTurnStats[] = [];
 
+    // Questions from Cursor's askQuestion tool, asked in pi's dialogs once the run has settled.
+    let pendingQuestion: CursorQuestionSet | undefined;
+
     const rememberTurnStats = (run: CursorNativeLiveRun) => {
+        if (run.question) pendingQuestion = run.question;
         if (run.statsQueued) return;
         const stats = statsFromUsage(run.usage, run.routedModel);
         if (!stats) return;
@@ -712,6 +717,16 @@ export default async function (pi: ExtensionAPI) {
         if (pending !== undefined) persistCursorSessionId(pi, cursorSessionState, pending ?? undefined);
         flushTurnStats(pi);
         publishStatus(ctx);
+    });
+
+    pi.on("agent_settled", async (_event, ctx) => {
+        const question = pendingQuestion;
+        pendingQuestion = undefined;
+        // Without a UI (print mode), the questions stay in the reply to answer by typing.
+        if (!question || !ctx.hasUI) return;
+        const answers = await askQuestionsInPi(ctx.ui, question);
+        if (answers) pi.sendUserMessage(formatAnswersMessage(question, answers));
+        else ctx.ui.notify("Questions left in the chat. Type your answers when you're ready.", "info");
     });
 
     let modelDefs = STATIC_MODELS;

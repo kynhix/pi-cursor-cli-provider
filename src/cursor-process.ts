@@ -2,6 +2,12 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Context } from "@earendil-works/pi-ai";
 import {
+    ASK_QUESTION_CLI_KEY,
+    type CursorQuestionSet,
+    formatQuestionsText,
+    parseAskQuestionArgs,
+} from "./ask-question.js";
+import {
     type CursorNativeToolDisplayItem,
     canRenderCursorToolNatively,
     deleteCursorNativeToolDisplay,
@@ -98,6 +104,8 @@ export interface CursorNativeLiveRun {
     /** Real token usage from the CLI result event. Absent when the CLI did not report it. */
     usage?: CursorTurnUsage;
     statsQueued?: boolean;
+    /** Questions from Cursor's askQuestion tool. The run is stopped when one starts; pi asks them. */
+    question?: CursorQuestionSet;
 }
 
 /** Last "Auto routed to …" name in assistant text, if Cursor announced one. */
@@ -338,6 +346,8 @@ export function startCursorNativeRun(options: StartCursorNativeRunOptions): Curs
 
         const cursorSessionId = getCursorSessionId(event);
         if (cursorSessionId) options.onSessionId(cursorSessionId);
+        // Stopped for a question: anything after it is the model acting on "skipped".
+        if (run.question) return;
 
         if (event.type === "assistant") {
             const ae = event as CursorAssistantEvent;
@@ -370,6 +380,16 @@ export function startCursorNativeRun(options: StartCursorNativeRunOptions): Curs
             if (!cliKey) return;
             const payload = tce.tool_call[cliKey];
             if (!payload) return;
+
+            if (cliKey === ASK_QUESTION_CLI_KEY) {
+                const question = parseAskQuestionArgs(payload.args);
+                if (question) {
+                    run.question = question;
+                    queueCursorNativeEvent(run, { type: "text-delta", text: formatQuestionsText(question) });
+                    child.kill("SIGTERM");
+                    return;
+                }
+            }
 
             const display = buildCursorPiToolDisplay(cliKey, payload);
             if (tce.subtype === "started") {
@@ -418,6 +438,7 @@ export function startCursorNativeRun(options: StartCursorNativeRunOptions): Curs
     const finishRun = () => {
         if (childExitCode === undefined || !stdoutClosed || run.done) return;
         options.signal?.removeEventListener("abort", onAbort);
+        if (options.signal?.aborted) run.question = undefined; // you stopped it: nothing to ask
         options.onSettled?.(run);
         run.done = true;
         if (options.signal?.aborted) {
@@ -425,7 +446,7 @@ export function startCursorNativeRun(options: StartCursorNativeRunOptions): Curs
             queueCursorNativeEvent(run, { type: "error", message: "aborted" });
             return;
         }
-        if (childExitCode !== 0) {
+        if (childExitCode !== 0 && !run.question) {
             const stderr = stderrChunks.join("").trim();
             run.errorMessage = stderr || `Cursor CLI exited with code ${childExitCode}`;
             queueCursorNativeEvent(run, { type: "error", message: run.errorMessage });
