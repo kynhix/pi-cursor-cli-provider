@@ -68,6 +68,8 @@ import {
 
 const CURSOR_SESSION_ENTRY_TYPE = "cursor-cli-session";
 const CURSOR_CLI_PLACEHOLDER_API_KEY = "cursor-cli";
+/** Prompts larger than this go to Cursor on stdin instead of as an argument (see ARG_MAX). */
+const MAX_PROMPT_ARG_BYTES = 128 * 1024;
 
 interface CursorSessionEntryData {
     cursorSessionId: string | null;
@@ -582,11 +584,16 @@ function createStreamCursorCli(
                     args.push("--resume", cursorSessionState.current);
                 }
 
-                args.push("--trust", "--workspace", workspacePath, prompt);
+                args.push("--trust", "--workspace", workspacePath);
+                // macOS caps arguments plus environment at 1 MB (ARG_MAX), and a compaction prompt
+                // holds the whole conversation, so spawn fails with E2BIG. Send large prompts on stdin.
+                const promptOnStdin = Buffer.byteLength(prompt) > MAX_PROMPT_ARG_BYTES;
+                if (!promptOnStdin) args.push(prompt);
 
                 const run = startCursorNativeRun({
                     agentPath,
                     args,
+                    stdin: promptOnStdin ? prompt : undefined,
                     signal: options?.signal,
                     onSettled: onRunSettled,
                     onSessionId: (cursorSessionId) => {

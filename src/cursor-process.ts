@@ -150,6 +150,8 @@ export function readCursorResultUsage(event: { usage?: CursorResultEvent["usage"
 interface StartCursorNativeRunOptions {
     agentPath: string;
     args: string[];
+    /** Text written to the child's stdin. Cursor reads the prompt from stdin when args has none. */
+    stdin?: string;
     signal?: AbortSignal;
     onSessionId: (cursorSessionId: string) => void;
     /** Called once stdout has closed and the process has exited, before the run is marked done. */
@@ -304,10 +306,15 @@ export function startCursorNativeRun(options: StartCursorNativeRunOptions): Curs
     pendingCursorNativeRuns.set(run.id, run);
 
     const child = spawn(options.agentPath, options.args.map(stripNullBytes), {
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         env: process.env,
     });
     run.child = child;
+    if (options.stdin !== undefined && child.stdin) {
+        // A child that exits early closes the pipe; its exit code reports that, not EPIPE.
+        child.stdin.on("error", () => {});
+        child.stdin.end(stripNullBytes(options.stdin));
+    }
 
     const onAbort = () => {
         child.kill("SIGTERM");
