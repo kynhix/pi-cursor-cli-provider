@@ -279,6 +279,18 @@ function syncCursorSessionState(ctx: ExtensionContext, state: CursorSessionState
     return restored;
 }
 
+// Opening lines of pi's SUMMARIZATION_SYSTEM_PROMPT (compaction, turn prefix and branch
+// summaries) and BUG_SUMMARY_SYSTEM_PROMPT. Pi does not export them from its package root.
+const PI_SUMMARIZATION_PROMPT_PREFIXES = [
+    "You are a context summarization assistant.",
+    "You are helping a user file a bug report about pi",
+];
+
+export function isPiSummarizationRequest(context: Pick<Context, "systemPrompt">): boolean {
+    const systemPrompt = context.systemPrompt?.trimStart() ?? "";
+    return PI_SUMMARIZATION_PROMPT_PREFIXES.some((prefix) => systemPrompt.startsWith(prefix));
+}
+
 // ---------------------------------------------------------------------------
 // streamSimple — the custom backend for the cursor provider
 // ---------------------------------------------------------------------------
@@ -298,10 +310,10 @@ function createStreamCursorCli(
             const startTime = Date.now();
             let firstTokenTime: number | undefined;
             // Pi's summarization calls (compaction, turn prefix, branch and bug-report summaries)
-            // offer no tools and reject any reply that contains a tool call. Run them as a
-            // one-off, read-only Cursor chat that never resumes or replaces the session's own
-            // chat, and keep only their text.
-            const isToolless = !context.tools?.length;
+            // reject any reply that contains a tool call. Run them as a one-off, read-only
+            // Cursor chat that never resumes or replaces the session's own chat, and keep only
+            // their text. (Normal turns can also arrive without pi tools, so check the prompt.)
+            const isSummary = isPiSummarizationRequest(context);
 
             const output: AssistantMessage & {
                 duration?: number;
@@ -492,7 +504,7 @@ function createStreamCursorCli(
                         // started call has completed, then end the message once.
                         while (true) {
                             const next = peekCursorNativeQueuedEvent(run);
-                            if (isToolless && (next?.type === "tool" || next?.type === "tool-start")) {
+                            if (isSummary && (next?.type === "tool" || next?.type === "tool-start")) {
                                 // Cursor ran a tool on its own; pi must not see it. Keep waiting for text.
                                 takeCursorNativeQueuedEvent(run);
                                 continue;
@@ -543,7 +555,7 @@ function createStreamCursorCli(
                             dropUnfinishedToolCalls();
                             setTiming();
                             updateEstimatedUsage(output, estimatedInputTokens, estimatedOutputTokens);
-                            if (!isToolless) cursorSessionState.estimatedContextTokens = output.usage.totalTokens;
+                            if (!isSummary) cursorSessionState.estimatedContextTokens = output.usage.totalTokens;
                             disposeCursorNativeRun(run);
                             stream.push({ type: "done", reason: "stop", message: output });
                             stream.end();
@@ -574,7 +586,7 @@ function createStreamCursorCli(
                 const agentPath = getCursorAgentPath();
 
                 const workspacePath = process.cwd();
-                const resumeId = isToolless ? undefined : cursorSessionState.current;
+                const resumeId = isSummary ? undefined : cursorSessionState.current;
                 const prompt = resumeId
                     ? await serializeLatestUserPrompt(context, promptTempFiles)
                     : await serializeContext(context, promptTempFiles);
@@ -591,7 +603,7 @@ function createStreamCursorCli(
 
                 const args = ["--print", "--yolo", "--output-format", "stream-json", "--model", cliModelId];
 
-                if (isToolless) {
+                if (isSummary) {
                     // Read-only: a summary must never edit files or run commands.
                     args.push("--mode", "ask");
                 } else if (resumeId) {
@@ -612,7 +624,7 @@ function createStreamCursorCli(
                     onSettled: onRunSettled,
                     onSessionId: (cursorSessionId) => {
                         // A one-off summary chat must not replace the session's own Cursor chat.
-                        if (isToolless) return;
+                        if (isSummary) return;
                         cursorSessionState.current = cursorSessionId;
                         if (cursorSessionState.persisted !== cursorSessionId) {
                             cursorSessionState.pending = cursorSessionId;
