@@ -297,6 +297,11 @@ function createStreamCursorCli(
         (async () => {
             const startTime = Date.now();
             let firstTokenTime: number | undefined;
+            // Pi's summarization calls (compaction, turn prefix, branch and bug-report summaries)
+            // offer no tools and reject any reply that contains a tool call. Run them as a
+            // one-off, read-only Cursor chat that never resumes or replaces the session's own
+            // chat, and keep only their text.
+            const isToolless = !context.tools?.length;
 
             const output: AssistantMessage & {
                 duration?: number;
@@ -487,6 +492,11 @@ function createStreamCursorCli(
                         // started call has completed, then end the message once.
                         while (true) {
                             const next = peekCursorNativeQueuedEvent(run);
+                            if (isToolless && (next?.type === "tool" || next?.type === "tool-start")) {
+                                // Cursor ran a tool on its own; pi must not see it. Keep waiting for text.
+                                takeCursorNativeQueuedEvent(run);
+                                continue;
+                            }
                             if (next?.type === "tool") {
                                 takeCursorNativeQueuedEvent(run);
                                 completedTools.push(next.tool);
@@ -533,7 +543,7 @@ function createStreamCursorCli(
                             dropUnfinishedToolCalls();
                             setTiming();
                             updateEstimatedUsage(output, estimatedInputTokens, estimatedOutputTokens);
-                            cursorSessionState.estimatedContextTokens = output.usage.totalTokens;
+                            if (!isToolless) cursorSessionState.estimatedContextTokens = output.usage.totalTokens;
                             disposeCursorNativeRun(run);
                             stream.push({ type: "done", reason: "stop", message: output });
                             stream.end();
@@ -564,12 +574,13 @@ function createStreamCursorCli(
                 const agentPath = getCursorAgentPath();
 
                 const workspacePath = process.cwd();
-                const prompt = cursorSessionState.current
+                const resumeId = isToolless ? undefined : cursorSessionState.current;
+                const prompt = resumeId
                     ? await serializeLatestUserPrompt(context, promptTempFiles)
                     : await serializeContext(context, promptTempFiles);
-                if (cursorSessionState.current && cursorSessionState.estimatedContextTokens !== undefined) {
+                if (resumeId && cursorSessionState.estimatedContextTokens !== undefined) {
                     estimatedInputTokens = cursorSessionState.estimatedContextTokens + estimateTextTokens(prompt);
-                } else if (cursorSessionState.current) {
+                } else if (resumeId) {
                     estimatedInputTokens = estimateContextTokens(context);
                 } else {
                     estimatedInputTokens = estimateTextTokens(prompt);
@@ -580,8 +591,11 @@ function createStreamCursorCli(
 
                 const args = ["--print", "--yolo", "--output-format", "stream-json", "--model", cliModelId];
 
-                if (cursorSessionState.current) {
-                    args.push("--resume", cursorSessionState.current);
+                if (isToolless) {
+                    // Read-only: a summary must never edit files or run commands.
+                    args.push("--mode", "ask");
+                } else if (resumeId) {
+                    args.push("--resume", resumeId);
                 }
 
                 args.push("--trust", "--workspace", workspacePath);
@@ -597,6 +611,8 @@ function createStreamCursorCli(
                     signal: options?.signal,
                     onSettled: onRunSettled,
                     onSessionId: (cursorSessionId) => {
+                        // A one-off summary chat must not replace the session's own Cursor chat.
+                        if (isToolless) return;
                         cursorSessionState.current = cursorSessionId;
                         if (cursorSessionState.persisted !== cursorSessionId) {
                             cursorSessionState.pending = cursorSessionId;
